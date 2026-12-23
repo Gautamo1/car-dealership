@@ -1,125 +1,157 @@
 # Car Dealership Inventory System
 
-Car Dealership Inventory System is a full-stack web app for managing vehicle inventory, authentication, and role-based access.
+A full-stack demo for managing vehicle inventory with authentication and role-based access:
 
-The backend is a FastAPI service that exposes authentication and vehicle management APIs. The frontend is a React + Vite application that provides login, registration, dashboard, inventory, purchase, and admin workflows.
+- **Backend:** FastAPI + SQLAlchemy (SQLite), JWT bearer auth, bcrypt password hashing.
+- **Frontend:** React 19 + Vite + React Router + Tailwind CSS, tested with Vitest and linted with oxlint.
 
 ## Features
 
-- JWT-based login and registration
-- Role-based access for `admin` and `customer`
-- Vehicle listing, details, editing, purchase, and restock flows
-- Protected routes for authenticated users
-- Admin-only actions for inventory management
-- Responsive UI with loading and alert states
+- Email/password registration and login issuing JWT access tokens (30-minute expiry).
+- Two roles: `customer` and `admin`.
+  - **Public registration creates customer accounts only.** The API rejects a `role` field in the registration payload (`422`), and the UI has no role selector.
+  - **Admin accounts are provisioned out-of-band** by an operator with database access (see below).
+- Vehicle catalogue: list, search/filter, view details, purchase (authenticated customers), and admin-only create/update/delete/restock.
+- Route guards on the frontend (`ProtectedRoute`, `PublicRoute`, `AdminRoute`).
+
+## Security model
+
+- Passwords are hashed with the `bcrypt` library directly (`bcrypt==5.0.0`); passwords over 72 bytes are rejected at registration rather than silently truncated. `passlib` was removed because it is unmaintained and incompatible with `bcrypt>=5`.
+- Authorization reads the user's role from the database row, not from the JWT `role` claim, so a stale or forged claim cannot grant admin access.
+- Missing, malformed, null, or non-numeric JWT `sub` values return `401` rather than crashing with a `500`.
+- `SECRET_KEY` is required from the environment / `backend/.env`; generate a long random value for anything beyond local use, e.g. `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+- CORS is restricted to `http://localhost:5173`.
+
+Known limitations (not addressed here): no refresh-token rotation or revocation list, no login rate limiting/lockout, SQLite is a single local file (not for concurrent production use), no HTTPS enforcement (terminate TLS at a proxy), and the frontend stores the token in `localStorage`.
 
 ## Project Structure
 
-- `backend/` - FastAPI application, SQLAlchemy models, repositories, and tests
-- `frontend/` - React application, UI components, API clients, and Vitest tests
+- `backend/` – FastAPI app, SQLAlchemy models, repositories, services, tests, and the operator CLI.
+  - `app/cli.py` – `create-admin` provisioning command.
+  - `app/schemas/auth.py` – request validation (public registration cannot carry a role).
+  - `app/dependencies/auth.py` – JWT validation and admin guard.
+- `frontend/` – React application, API clients, and Vitest tests.
 
 ## Local Setup
 
 ### Prerequisites
 
-- Python 3.13+
-- Node.js 20+
-- npm
+- Python 3.11+ (verified with 3.11.9)
+- Node.js 20+ and npm
 
-### 1. Clone the repository
+### 1. Backend
 
-```bash
-git clone <repo-url>
-cd car-dealership
-```
-
-### 2. Configure the backend
-
-Create a `backend/.env` file with a secret key:
-
-```env
-SECRET_KEY=replace-with-a-secure-dev-secret
-```
-
-Install backend dependencies from the repository root using the shared virtual environment or your preferred Python environment:
+From the repository root:
 
 ```bash
+python -m venv venv
+# Windows:
+venv\Scripts\activate
+# macOS/Linux:
+# source venv/bin/activate
+
 pip install -r requirements.txt
 ```
 
-Run the backend API from the `backend/` folder:
+Create `backend/.env`:
+
+```env
+SECRET_KEY=replace-with-a-long-random-secret
+```
+
+Run the API from `backend/`:
 
 ```bash
 uvicorn app.main:app --reload
 ```
 
-The backend runs at `http://localhost:8000` and exposes APIs under `http://localhost:8000/api/v1`.
+The backend listens on `http://localhost:8000` and exposes `/api/v1`.
 
-### 3. Configure the frontend
+#### Provisioning an admin account
 
-Install frontend dependencies:
+Public registration only creates customers. To create an admin (from `backend/`, with the database and `backend/.env` in place):
+
+```bash
+# Password is read from ADMIN_PASSWORD, or prompted twice with hidden input.
+# Windows (PowerShell):
+$env:ADMIN_PASSWORD = "choose-a-strong-password"
+python -m app.cli create-admin --username "Site Admin" --email admin@example.com
+Remove-Item Env:ADMIN_PASSWORD
+
+# macOS/Linux:
+ADMIN_PASSWORD='choose-a-strong-password' python -m app.cli create-admin \
+  --username "Site Admin" --email admin@example.com
+```
+
+The command hashes the password with bcrypt and inserts an `ADMIN` row into the configured SQLite database. It refuses duplicate emails and invalid input with a non-zero exit code. Never commit the password or `.env`.
+
+### 2. Frontend
 
 ```bash
 cd frontend
-npm install
-```
-
-Run the frontend development server:
-
-```bash
+npm ci
 npm run dev
 ```
 
-The frontend runs at `http://localhost:5173` and is configured to talk to the backend on `http://localhost:8000/api/v1`.
+The frontend runs at `http://localhost:5173` and calls `http://localhost:8000/api/v1`.
 
-## Running Tests
+## Running Tests and Checks
 
-### Backend
-
-From `backend/`:
+### Backend (from `backend/`)
 
 ```bash
-..\venv\Scripts\python.exe -m pytest
+python -m pytest
+# or, with the venv at the repo root:
+# Windows: ..\venv\Scripts\python.exe -m pytest
+# macOS/Linux: ../venv/bin/python -m pytest
 ```
 
-If your virtual environment is already activated, `pytest` is enough.
+The test suite sets a throwaway `SECRET_KEY` and uses a disposable SQLite database (`test.db`); the CLI test temporarily writes to the app's configured database and removes its own test account afterwards.
 
-### Frontend
-
-From `frontend/`:
+### Frontend (from `frontend/`)
 
 ```bash
+npm run lint
 npm test
+npm run build
+npm audit
 ```
 
-## Screenshots
+## Verified Test Report
 
-Add final application screenshots here. Suggested placeholders:
+Recorded after the Phase 2 remediation pass:
 
-- Login screen: ![alt text](image.png)
-- Register screen with role selector: ![alt text](image-1.png)
-- Admin Dashboard: ![alt text](image-2.png)
-- Customer Dashboard: ![alt text](image-3.png)
-
-## Test Report
-
-| Suite | Command | Result |
+| Check | Command | Result |
 | --- | --- | --- |
-| Backend | `..\\venv\\Scripts\\python.exe -m pytest` | 24 passed, 4 warnings |
-| Frontend | `npm test` | 13 files passed, 34 tests passed |
+| Backend tests | `python -m pytest -q` (from `backend/`, in venv with pinned deps) | **40 passed**, 7 warnings in ~28s |
+| Frontend lint | `npm run lint` | **0 warnings, 0 errors** |
+| Frontend tests | `npm test` | **13 files passed, 34 tests passed** |
+| Frontend production build | `npm run build` | **Passed** (Vite 8) |
+| Frontend dependency audit | `npm audit` | **0 vulnerabilities** (after `npm audit fix` within semver ranges) |
 
 Notes:
 
-- Backend warnings are deprecation warnings from FastAPI/Starlette and Pydantic, not failures.
-- Frontend tests pass cleanly.
+- Backend warnings are upstream deprecation warnings (Starlette `TestClient`/`httpx`, Pydantic class-based `config` in `schemas/vehicle.py`, and deprecated `HTTP_422_UNPROCESSABLE_ENTITY` constant in tests); none are failures.
+- `python -m pytest` uses the pinned dependencies in `requirements.txt` (`bcrypt==5.0.0`; `passlib` removed).
+
+## Continuous Integration
+
+`.github/workflows/ci.yml` runs on pushes and pull requests:
+
+- **backend:** checkout, Python 3.11, `pip install -r requirements.txt`, `python -m pytest -q` from `backend/`.
+- **frontend:** checkout, Node 22, `npm ci`, `npm run lint`, `npm test`, `npm run build`, `npm audit --audit-level=high` from `frontend/`.
+
+## Screenshots
+
+The repository's existing screenshots predate the registration change:
+
+- `image.png` – Login screen.
+- `image-1.png` – Register screen **with the old role selector** (this selector has since been removed; public registration is customer-only).
+- `image-2.png` – Admin dashboard (inventory management controls).
+- `image-3.png` – Customer dashboard (purchase flow).
+
+Regenerate `image-1.png` against the current build before sharing the README.
 
 ## My AI Usage
 
-I used AI assistance to:
-
-- Draft and organize the project documentation.
-- Reconstruct a practical setup guide for both backend and frontend.
-- Summarize verified test outcomes into a readable report.
-- Prepare a prompt log that reflects the work completed in this workspace session.
-
-I verified the generated documentation against the actual project structure, backend configuration, and test results before finalizing it.
+AI assistance was used to draft documentation, reconstruct the setup guide, and summarize test outcomes. All generated documentation was checked against the implementation and the commands/results recorded above.

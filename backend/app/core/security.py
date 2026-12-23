@@ -1,20 +1,24 @@
-from passlib.context import CryptContext
+"""Password hashing helpers.
 
-pwd_context = CryptContext(
-    schemes=["bcrypt"],
-    deprecated="auto",
-)
+Uses the ``bcrypt`` library directly. The previous ``passlib`` wrapper is
+unmaintained and incompatible with ``bcrypt>=5`` (registration raised
+``ValueError`` at runtime), so it was removed.
+"""
+
+import bcrypt
 
 
 def hash_password(password: str) -> str:
-    return pwd_context.hash(password)
+    hashed = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt())
+    return hashed.decode("utf-8")
 
 
-def verify_password(
-    plain_password: str,
-    hashed_password: str,
-) -> bool:
-    return pwd_context.verify(
-        plain_password,
-        hashed_password,
-    )
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    try:
+        return bcrypt.checkpw(
+            plain_password.encode("utf-8"),
+            hashed_password.encode("utf-8"),
+        )
+    except (ValueError, TypeError):
+        # Malformed/legacy hash or invalid input — treat as a failed login.
+        return False
