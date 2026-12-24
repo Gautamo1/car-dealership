@@ -20,13 +20,14 @@ def register(
     request: RegisterRequest,
     db: Session = Depends(get_db),
 ):
-
+    # Public self-service registration always creates a customer.
+    # Admin accounts are provisioned out-of-band via
+    # `python -m app.cli create-admin` (see app/cli.py).
     user = AuthService.register(
         db=db,
         username=request.username,
         email=request.email,
         password=request.password,
-        role=request.role,
     )
 
     return {
@@ -35,6 +36,7 @@ def register(
         "email": user.email,
         "role": user.role.value,
     }
+
 
 @router.post("/login")
 def login(

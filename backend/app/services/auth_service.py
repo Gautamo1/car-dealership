@@ -17,8 +17,13 @@ class AuthService:
         username: str,
         email: str,
         password: str,
-        role: UserRole,
     ):
+        """Public self-service registration.
+
+        The role is intentionally not a parameter: every account created
+        through this path is a CUSTOMER. See ``app.cli`` for the
+        operator-controlled admin provisioning path.
+        """
 
         existing_user = UserRepository.get_by_email(
             db,
@@ -37,7 +42,7 @@ class AuthService:
             username=username,
             email=email,
             password=hash_password(password),
-            role=role,
+            role=UserRole.CUSTOMER,
         )
 
     @staticmethod
@@ -50,13 +55,13 @@ class AuthService:
             db,
             email,
         )
-    
+
         if user is None:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid email or password",
             )
-    
+
         if not verify_password(
             password,
             user.password,
@@ -65,13 +70,13 @@ class AuthService:
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid email or password",
             )
-    
+
         access_token = create_access_token(
             {"sub": str(user.id),
              "role": user.role.value,
              }
         )
-    
+
         return {
             "access_token": access_token,
             "token_type": "bearer",

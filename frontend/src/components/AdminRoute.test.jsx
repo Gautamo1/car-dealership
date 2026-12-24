@@ -1,4 +1,4 @@
-import { describe, test, expect, vi, beforeEach } from "vitest";
+import { describe, test, expect, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import jwtEncode from "jwt-encode";
 import { MemoryRouter, Routes, Route } from "react-router-dom";

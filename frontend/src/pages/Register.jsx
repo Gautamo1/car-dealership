@@ -12,7 +12,6 @@ export default function Register() {
     username: "",
     email: "",
     password: "",
-    role: "customer",
   });
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -31,7 +30,9 @@ export default function Register() {
 
     try {
       await registerUser({
-        ...form,
+        username: form.username,
+        email: form.email,
+        password: form.password,
       });
 
       navigate("/", {
@@ -55,7 +56,7 @@ export default function Register() {
         </h1>
 
         <p className="mb-6 text-center text-sm text-slate-600">
-          Register as an admin or customer.
+          Create a customer account to browse and purchase vehicles.
         </p>
 
         {error ? (
@@ -102,28 +103,13 @@ export default function Register() {
           id="password"
           type="password"
           name="password"
-          placeholder="Password"
+          placeholder="Password (min. 8 characters)"
           className="mb-6 w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
           value={form.password}
           onChange={onChange}
           required
+          minLength={8}
         />
-
-        <label htmlFor="role" className="mb-1 block text-sm font-medium text-slate-700">
-          Role
-        </label>
-
-        <select
-          id="role"
-          name="role"
-          className="mb-6 w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-          value={form.role}
-          onChange={onChange}
-          required
-        >
-          <option value="customer">Customer</option>
-          <option value="admin">Admin</option>
-        </select>
 
         <LoadingButton
           type="submit"
