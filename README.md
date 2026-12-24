@@ -1,4 +1,5 @@
 # Car Dealership Inventory System
+**Portfolio:** [gautamo1.github.io](https://gautamo1.github.io) — case studies, architecture diagrams and verification notes.
 
 A full-stack demo for managing vehicle inventory with authentication and role-based access:
 
