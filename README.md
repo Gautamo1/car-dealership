@@ -37,7 +37,7 @@ Known limitations (not addressed here): no refresh-token rotation or revocation 
 ### Prerequisites
 
 - Python 3.11+ (verified with 3.11.9)
-- Node.js 20+ and npm
+- Node.js 22.22.2+ and npm (required by the locked Vite 8 / jsdom 30 test toolchain; CI uses Node 22)
 
 ### 1. Backend
 
@@ -106,7 +106,7 @@ python -m pytest
 # macOS/Linux: ../venv/bin/python -m pytest
 ```
 
-The test suite sets a throwaway `SECRET_KEY` and uses a disposable SQLite database (`test.db`); the CLI test temporarily writes to the app's configured database and removes its own test account afterwards.
+The test suite sets a throwaway `SECRET_KEY` and uses a disposable SQLite database (`test.db`). The CLI tests inject that disposable test engine/session directly and never touch the app's configured `car_dealership.db`.
 
 ### Frontend (from `frontend/`)
 
@@ -145,12 +145,12 @@ Notes:
 
 The repository's existing screenshots predate the registration change:
 
-- `image.png` – Login screen.
-- `image-1.png` – Register screen **with the old role selector** (this selector has since been removed; public registration is customer-only).
-- `image-2.png` – Admin dashboard (inventory management controls).
-- `image-3.png` – Customer dashboard (purchase flow).
+- `image.png` — Login screen.
+- `image-1.png` — Historical Register screen **showing the removed role selector**; do not use this screenshot to describe current registration behavior (public registration is customer-only).
+- `image-2.png` — Admin dashboard (inventory management controls).
+- `image-3.png` — Customer dashboard (purchase flow).
 
-Regenerate `image-1.png` against the current build before sharing the README.
+Regenerate `image-1.png` against the current build if refreshed UI screenshots are desired.
 
 ## My AI Usage
 

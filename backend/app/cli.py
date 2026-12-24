@@ -12,6 +12,8 @@ set, otherwise prompted twice with hidden input. It is never accepted as a
 CLI argument (to avoid leaking into shell history / process lists).
 
 The database is the one configured by ``app.db.database`` (SQLite file).
+Tests can inject an isolated engine/session factory into ``main`` so they
+never touch the developer's configured application database.
 """
 
 from __future__ import annotations
@@ -25,7 +27,8 @@ from typing import Sequence
 from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
-from app.db.database import Base, SessionLocal, engine
+from app.db import database as db_module
+from app.db.database import Base
 from app.models.enums import UserRole
 from app.models.user import User
 from app.models.vehicle import Vehicle  # noqa: F401  (register table metadata)
@@ -83,7 +86,18 @@ def _resolve_password() -> str:
     return first
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    engine=None,
+    session_factory=None,
+) -> int:
+    """Run operator CLI commands.
+
+    ``engine`` and ``session_factory`` default to the application database.
+    Tests inject a disposable database so CLI coverage cannot mutate real
+    local data.
+    """
     parser = argparse.ArgumentParser(
         prog="python -m app.cli",
         description="Operator-only administration tasks for the car dealership backend.",
@@ -100,10 +114,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "create-admin":
-        Base.metadata.create_all(bind=engine)
+        target_engine = engine if engine is not None else db_module.engine
+        target_session_factory = (
+            session_factory if session_factory is not None else db_module.SessionLocal
+        )
+        Base.metadata.create_all(bind=target_engine)
         try:
             password = _resolve_password()
-            with SessionLocal() as db:
+            with target_session_factory() as db:
                 user = provision_admin(
                     db,
                     username=args.username,

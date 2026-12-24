@@ -14,7 +14,7 @@ class RegisterRequest(BaseModel):
 
     Deliberately has no ``role`` field: every self-registered account is a
     customer. Admin accounts are provisioned only by an operator via
-    ``python -m app.cli.create_admin``. ``extra="forbid"`` rejects attempts to
+    ``python -m app.cli create-admin``. ``extra="forbid"`` rejects attempts to
     smuggle a role (or any other unexpected field) into the payload.
     """
 

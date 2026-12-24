@@ -3,7 +3,7 @@ from fastapi import status
 
 from app.cli import AdminProvisioningError, main, provision_admin
 from app.core.security import verify_password
-from app.db.test_database import TestingSessionLocal
+from app.db.test_database import TestingSessionLocal, test_engine
 from app.models.enums import UserRole
 from app.models.user import User
 from app.repositories.user_repository import UserRepository
@@ -84,84 +84,63 @@ def test_provision_admin_validates_input(client, username, email, password):
 EMAIL = "cli-admin@example.com"
 
 
-def _delete_cli_user():
-    from app.db.database import SessionLocal
-
-    with SessionLocal() as db:
-        db.query(User).filter(User.email == EMAIL).delete()
-        db.commit()
-
-
-def test_cli_create_admin_uses_configured_database(client, monkeypatch, capsys):
-    # The CLI writes to the app's configured database (car_dealership.db).
-    # Clean only our test account before/after so a developer's local data is
-    # left untouched.
+def test_cli_create_admin_uses_injected_database(client, monkeypatch, capsys):
+    # CLI runs against the disposable test engine, never the developer's
+    # configured application database. The client fixture drops test tables
+    # before and after this test.
     monkeypatch.setenv("ADMIN_PASSWORD", "cliadmintest123")
-    _delete_cli_user()
-    try:
-        exit_code = main(
-            [
-                "create-admin",
-                "--username",
-                "CLI Admin",
-                "--email",
-                EMAIL,
-            ]
-        )
-        assert exit_code == 0
-        assert "Created admin account" in capsys.readouterr().out
+    exit_code = main(
+        [
+            "create-admin",
+            "--username",
+            "CLI Admin",
+            "--email",
+            EMAIL,
+        ],
+        engine=test_engine,
+        session_factory=TestingSessionLocal,
+    )
+    assert exit_code == 0
+    assert "Created admin account" in capsys.readouterr().out
 
-        from app.db.database import SessionLocal
+    with TestingSessionLocal() as db:
+        user = db.query(User).filter(User.email == EMAIL).first()
+        assert user is not None
+        assert user.role == UserRole.ADMIN
+        assert verify_password("cliadmintest123", user.password)
 
-        with SessionLocal() as db:
-            user = db.query(User).filter(User.email == EMAIL).first()
-            assert user is not None
-            assert user.role == UserRole.ADMIN
-            assert verify_password("cliadmintest123", user.password)
-
-        # Second run fails cleanly rather than duplicating the account.
-        exit_code = main(
-            [
-                "create-admin",
-                "--username",
-                "CLI Admin",
-                "--email",
-                EMAIL,
-            ]
-        )
-        assert exit_code == 1
-        assert "already registered" in capsys.readouterr().err
-    finally:
-        _delete_cli_user()
+    # Second run fails cleanly rather than duplicating the account.
+    exit_code = main(
+        [
+            "create-admin",
+            "--username",
+            "CLI Admin",
+            "--email",
+            EMAIL,
+        ],
+        engine=test_engine,
+        session_factory=TestingSessionLocal,
+    )
+    assert exit_code == 1
+    assert "already registered" in capsys.readouterr().err
 
 
 def test_cli_create_admin_short_password_fails_cleanly(client, monkeypatch, capsys):
     email = "cli-short@example.com"
-
-    def _delete():
-        from app.db.database import SessionLocal
-
-        with SessionLocal() as db:
-            db.query(User).filter(User.email == email).delete()
-            db.commit()
-
     monkeypatch.setenv("ADMIN_PASSWORD", "short")
-    _delete()
-    try:
-        exit_code = main(
-            [
-                "create-admin",
-                "--username",
-                "CLI Admin",
-                "--email",
-                email,
-            ]
-        )
-        assert exit_code == 1
-        assert "at least 8" in capsys.readouterr().err
-        from app.db.database import SessionLocal
+    exit_code = main(
+        [
+            "create-admin",
+            "--username",
+            "CLI Admin",
+            "--email",
+            email,
+        ],
+        engine=test_engine,
+        session_factory=TestingSessionLocal,
+    )
+    assert exit_code == 1
+    assert "at least 8" in capsys.readouterr().err
 
-        with SessionLocal() as db:
-            assert UserRepository.get_by_email(db, email) is None
-    finally:
-        _delete()
+    with TestingSessionLocal() as db:
+        assert UserRepository.get_by_email(db, email) is None
