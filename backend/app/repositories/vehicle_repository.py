@@ -1,3 +1,4 @@
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.models.vehicle import Vehicle
@@ -91,29 +92,78 @@ class VehicleRepository:
 
 
     @staticmethod
+    def _adjust_stock(
+        db: Session,
+        vehicle_id: int,
+        delta: int,
+        *,
+        require_positive_stock: bool = False,
+    ) -> Vehicle | None:
+        """Apply a relative stock change with one conditional UPDATE.
+
+        The stock check, arithmetic and write happen inside the database in a
+        single statement, so two concurrent transactions cannot both act on
+        the same unit of stock. The row count tells us whether anything
+        matched; ``None`` means no row was updated.
+
+        The statement bypasses the ORM unit of work and the session's identity
+        map is deliberately not used to decide the result. On failure the
+        transaction is rolled back so the session remains usable.
+        """
+        conditions = [Vehicle.id == vehicle_id]
+        if require_positive_stock:
+            conditions.append(Vehicle.stock > 0)
+
+        statement = (
+            update(Vehicle)
+            .where(*conditions)
+            .values(stock=Vehicle.stock + delta)
+            .execution_options(synchronize_session=False)
+        )
+
+        try:
+            result = db.execute(statement)
+            if result.rowcount != 1:
+                db.rollback()
+                return None
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+
+        # Commit expires loaded attributes; read the row the database just
+        # updated so callers never receive a stale identity-map instance.
+        return db.get(Vehicle, vehicle_id, populate_existing=True)
+
+    @staticmethod
     def purchase(
         db: Session,
-        vehicle: Vehicle,
-    ) -> Vehicle:
-        vehicle.stock -= 1
-
-        db.commit()
-        db.refresh(vehicle)
-
-        return vehicle
+        vehicle_id: int,
+    ) -> Vehicle | None:
+        # UPDATE vehicles
+        # SET stock = stock - 1
+        # WHERE id = :vehicle_id AND stock > 0
+        return VehicleRepository._adjust_stock(
+            db=db,
+            vehicle_id=vehicle_id,
+            delta=-1,
+            require_positive_stock=True,
+        )
 
     @staticmethod
     def restock(
         db: Session,
-        vehicle: Vehicle,
+        vehicle_id: int,
         quantity: int,
-    ) -> Vehicle:
-        vehicle.stock += quantity
-    
-        db.commit()
-        db.refresh(vehicle)
-    
-        return vehicle
+    ) -> Vehicle | None:
+        # UPDATE vehicles
+        # SET stock = stock + :quantity
+        # WHERE id = :vehicle_id
+        return VehicleRepository._adjust_stock(
+            db=db,
+            vehicle_id=vehicle_id,
+            delta=quantity,
+        )
 
     @staticmethod
     def get_all(db: Session):

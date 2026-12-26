@@ -23,6 +23,7 @@ A full-stack inventory and purchase demo for a car dealership, with JWT authenti
   - **Admin accounts are provisioned out of band** with an operator CLI (`python -m app.cli create-admin`).
 - Vehicle catalogue: list, multi-field search/filter (make, model, category, year, price range), view details, purchase as an authenticated customer, and admin-only create, update, delete and restock.
 - Frontend route guards (`ProtectedRoute`, `PublicRoute`, `AdminRoute`) and role-aware navigation.
+- Atomic inventory updates: purchases and restocks are database-level conditional/increment updates, so concurrent requests cannot oversell the last unit or lose restock increments.
 
 ## Architecture
 
@@ -51,7 +52,7 @@ flowchart LR
 1. A request reaches a route in `backend/app/api/v1/` (`auth.py` for registration/login, `vehicles.py` for inventory).
 2. Pydantic schemas validate the payload. `Auth` schemas deliberately define no `role` for registration, so admin self-registration is structurally impossible.
 3. `backend/app/dependencies/auth.py` decodes the JWT, loads the user row from the database and builds the current-user object. Authorization checks use the role stored in that row, not a `role` claim in the token.
-4. Services implement business rules (`purchase` rejects out-of-stock vehicles with `400`; `restock` requires a positive quantity) and call repositories for SQLAlchemy operations.
+4. Services implement business rules (`purchase` returns `404` for a missing vehicle and `400` when stock is exhausted; `restock` requires a positive integer quantity) and call repositories. Stock changes are executed as single SQL `UPDATE` statements so the check/increment and write are atomic in the database.
 5. Responses are serialised through `VehicleResponse` / user schemas.
 
 ### Engineering decisions
@@ -61,6 +62,7 @@ flowchart LR
 - **Direct `bcrypt` hashing.** Passwords are hashed with `bcrypt==5.0.0` directly; passwords over bcrypt's 72-byte limit are rejected at registration rather than silently truncated.
 - **Defensive JWT parsing.** Missing, malformed, null or non-numeric `sub` claims return `401`, not `500`.
 - **Database-backed role checks.** A stale or forged token claim cannot grant admin access because the role comes from the user row.
+- **Atomic stock updates.** Purchases run `UPDATE vehicles SET stock = stock - 1 WHERE id = :id AND stock > 0`; restocks run `UPDATE vehicles SET stock = stock + :quantity WHERE id = :id`. Success is determined by the affected row count, not by a separate read-then-write in Python. Failed statements roll back in the repository so the session remains usable.
 - **CORS restricted** to `http://localhost:5173`.
 
 ## Project structure
@@ -167,7 +169,7 @@ All vehicle routes are prefixed with `/api/v1`.
 | `POST` | `/vehicles/{id}/purchase` | Authenticated customer | Purchase one unit; `400` when out of stock |
 | `POST` | `/vehicles/{id}/restock` | Admin | Increase stock by a positive quantity |
 
-Validation rules: `year >= 1886`, `price > 0`, `stock >= 0` on create, and `quantity > 0` on restock.
+Validation rules: `year >= 1886`, `price > 0`, `stock >= 0` on create, and restock `quantity` must be a JSON integer `> 0` (strict: numeric strings, floats, booleans, null and other types return `422`). Purchase returns `404` for an unknown vehicle and `400` `{"detail": "Vehicle is out of stock"}` when stock is already zero; restock returns `404` for an unknown vehicle.
 
 ## Testing and checks
 
@@ -192,13 +194,39 @@ npm audit
 
 | Check | Result |
 | --- | --- |
-| Backend `python -m pytest -q` | **40 passed** (7 warnings from upstream Starlette/Pydantic deprecations) |
+| Backend `python -m pytest -q` | **65 passed** (7 warnings from upstream Starlette/Pydantic deprecations) |
 | Frontend `npm run lint` (oxlint) | 0 warnings, 0 errors |
 | Frontend `npm test` (Vitest) | **13 files passed, 34 tests passed** |
 | Frontend `npm run build` (Vite 8) | Passed |
 | Frontend `npm audit` | 0 vulnerabilities |
 
-Backend coverage includes registration (including attempts to smuggle a `role`), login, bcrypt password policy, JWT parsing and malformed tokens, protected routes, admin-only operations, restock validation and admin provisioning. Frontend tests cover components, route guards and API interactions.
+Backend coverage includes registration (including attempts to smuggle a `role`), login, bcrypt password policy, JWT parsing and malformed tokens, protected routes, admin-only operations, restock validation, admin provisioning, and the database-backed inventory concurrency suite. Frontend tests cover components, route guards and API interactions.
+
+### Inventory concurrency and atomicity
+
+Stock is changed only through the repository's atomic helper (`_adjust_stock` in `backend/app/repositories/vehicle_repository.py`), called by `purchase` and `restock`:
+
+- **Purchase** executes `UPDATE vehicles SET stock = stock - 1 WHERE id = :vehicle_id AND stock > 0` and succeeds only when the affected row count is `1`. Zero affected rows means either the vehicle is missing (`404`) or its stock is already zero (`400`); the service tells them apart with one existence check. Two concurrent attempts for the last unit cannot both match `stock > 0`.
+- **Restock** executes `UPDATE vehicles SET stock = stock + :quantity WHERE id = :vehicle_id` with a positive integer, so concurrent increments are applied by the database instead of overwriting a value read in Python.
+- Both statements are portable SQLAlchemy `UPDATE` expressions (generated with bound parameters; verified for SQLite and PostgreSQL dialects). Each repository call commits on success and rolls back on failure. The ORM's `synchronize_session=False` is used deliberately and the returned vehicle is re-read after commit, so callers never receive a stale session instance.
+- The service layer also rejects non-positive/incorrect restock quantities if called directly, and `RestockRequest` uses strict integer validation for the API.
+
+`backend/tests/test_inventory_concurrency.py` exercises these paths against a temporary file-backed SQLite database (never `:memory:`), with independent sessions/connections per thread or HTTP request, `threading.Barrier` synchronisation for threaded checks, repeated rounds, and bounded timeouts. Thread joins, barriers and HTTP calls are all bounded. Lock errors, raised exceptions and HTTP 500s are counted as failures, never as out-of-stock. The suite covers normal purchase, out-of-stock, missing vehicle, last-unit races, 50 competing purchases for 10 units, concurrent restocks, mixed purchase/restock conservation, invalid restock values/types and rollback/session reuse after a database-aborted update.
+
+Measured locally on SQLite (not a production throughput benchmark):
+
+| Scenario | Before (commit `e1349f4`, isolated worktree) | After (this change) |
+| --- | --- | --- |
+| Last unit, stock 1, 2 simultaneous purchases, 20 trials | 3/20 trials oversold (both purchases succeeded) | 0/20 oversold; every trial 1 success, 1 out-of-stock, final stock 0 |
+| Stock 10, 50 simultaneous purchase attempts, one run | 43 successes, 7 out-of-stock rejections, final stock 6 (oversold and lost updates) | 10 successes, 40 out-of-stock rejections, final stock 0, 0 errors |
+| Stock 10, 50 simultaneous purchase attempts, 10 repeated HTTP runs | - | 10 successes and 40 out-of-stock rejections on every run, final stock 0, 0 unexpected responses; median 514.6 ms per run |
+| Stock 5, 20 concurrent restocks (+60 total), 10 repeated HTTP runs | - | Final stock 65 on every run; median 380.9 ms per run |
+| Stock 5, 25 purchases + 10 restocks of 2, 10 mixed HTTP runs | - | Inventory conservation held on every run, 0 unexpected responses |
+| Last unit, 2 concurrent HTTP requests, 20 trials | - | 1 success and 1 out-of-stock on every trial, final stock 0; median 23.6 ms |
+
+The "before" figures come from running the same SQLite concurrency harness against a detached worktree of the previous commit; no results are simulated. These are small single-machine SQLite runs intended to demonstrate correctness, not to claim production scalability.
+
+Remaining database limitations: SQLite serialises writers at the database level and is a local/demo store, so these timings say nothing about production throughput; PostgreSQL is supported by the generated SQL but was not exercised by this repository's test suite. A database-level `CHECK (stock >= 0)` constraint is intentionally not added yet: the project has no migration tooling (`Base.metadata.create_all` never alters existing databases, and SQLite would require a table rebuild), and the unrelated `VehicleUpdate` schema still allows arbitrary stock values, so adding a constraint only to fresh databases would create inconsistent behaviour and possible `500`s on admin updates.
 
 ### CI
 
@@ -219,7 +247,7 @@ Backend coverage includes registration (including attempts to smuggle a `role`),
 
 - No refresh-token rotation, revocation list, or logout invalidation beyond the client discarding the token.
 - No login rate limiting or account lockout.
-- SQLite is a single local file and is not intended for concurrent production use; SQLite-specific defaults are used for local development.
+- SQLite is a single local file and is not intended for concurrent production use; SQLite-specific defaults are used for local development. Stock updates are atomic in the database, but there is no schema-level `CHECK (stock >= 0)` constraint yet (see "Inventory concurrency and atomicity"), and the admin `PUT` update schema can still set arbitrary stock values (tracked separately from this fix).
 - No HTTPS enforcement; terminate TLS at a proxy in a real deployment.
 - The frontend stores the JWT in `localStorage`, which has XSS implications; an HttpOnly cookie strategy would be safer for production.
 - No pagination on the vehicle list and no dedicated database migration tool (tables are created from SQLAlchemy metadata).
@@ -228,8 +256,9 @@ Backend coverage includes registration (including attempts to smuggle a `role`),
 ## Future improvements
 
 - Rate limiting and lockout on login/registration, and refresh-token rotation or server-side session revocation.
-- PostgreSQL support and Alembic migrations for production deployments.
-- Pagination and server-side sorting for large inventories, with optimistic stock updates to avoid overselling under concurrent purchases.
+- PostgreSQL support and Alembic migrations for production deployments, including a database-level `CHECK (stock >= 0)` constraint and consistent validation on vehicle updates.
+- Pagination and server-side sorting for large inventories.
+- Idempotency keys or order records for purchases if the app grows beyond a single-unit demo purchase flow.
 - Moving the JWT to an HttpOnly, SameSite cookie with CSRF protection.
 - Email verification and password reset.
 

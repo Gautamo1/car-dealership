@@ -42,4 +42,6 @@ class VehicleFilter(BaseModel):
     max_price: Decimal | None = None
 
 class RestockRequest(BaseModel):
-    quantity: int = Field(gt=0)
+    # Strict: reject booleans, numeric strings, floats and other coercible
+    # JSON types; only a JSON integer greater than zero is a valid quantity.
+    quantity: int = Field(gt=0, strict=True)
